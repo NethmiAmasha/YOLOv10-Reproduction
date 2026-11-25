@@ -8,7 +8,7 @@ aberdeen/
 
 # logs and runtime files
 work_v10/*.log
-work_v10/train.pid
+work_v10/*.pid
 
 # python / jupyter
 __pycache__/

@@ -73,6 +73,7 @@ class v10Detect(Detect):
     """NMS-free head: one-to-many branch (training signal) + one-to-one branch (used at inference)."""
 
     max_det = 300
+    detach_o2o = True  # ablation switch: one-to-one-only training needs gradients into the backbone
 
     def __init__(self, nc=80, ch=()):
         super().__init__(nc, ch)
@@ -90,7 +91,8 @@ class v10Detect(Detect):
         self.one2one_cv3 = copy.deepcopy(self.cv3)
 
     def forward(self, x):
-        one2one = self.forward_feat([xi.detach() for xi in x], self.one2one_cv2, self.one2one_cv3)
+        feats = [xi.detach() for xi in x] if self.detach_o2o else x  # o2o branch normally does not train the backbone
+        one2one = self.forward_feat(feats, self.one2one_cv2, self.one2one_cv3)
         if not self.export:
             one2many = super().forward(x)
 
@@ -115,6 +117,95 @@ def register():
     from ultralytics.nn import tasks
     from ultralytics.engine import exporter
 
-    for name, cls in {"SCDown": SCDown, "C2fCIB": C2fCIB, "PSA": PSA, "v10Detect": v10Detect}.items():
+    for name, cls in {"SCDown": SCDown, "C2fCIB": C2fCIB, "PSA": PSA, "v10Detect": v10Detect, "Skip": Skip}.items():
         setattr(tasks, name, cls)
     exporter.v10Detect = v10Detect
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Ablation support (notebook section 12). Defaults above are unchanged, so the full model behaves exactly as before.
+# ----------------------------------------------------------------------------------------------------------------------
+from ultralytics.models.yolov10.train import YOLOv10DetectionTrainer
+from ultralytics.models.yolov10.val import YOLOv10DetectionValidator
+from ultralytics.nn.tasks import YOLOv10DetectionModel
+from ultralytics.utils import RANK
+from ultralytics.utils.loss import v8DetectionLoss
+
+
+class Skip(nn.Module):
+    """Identity layer: removes a block (e.g. PSA) while keeping the YAML layer indices valid."""
+
+    def forward(self, x):
+        return x
+
+
+class O2MNMSValidator(YOLOv10DetectionValidator):
+    """Evaluate the one-to-many head with classic NMS instead of the NMS-free one-to-one head."""
+
+    def postprocess(self, preds):
+        if isinstance(preds, dict):
+            preds = preds["one2many"]
+        if isinstance(preds, (list, tuple)):
+            preds = preds[0]
+        return ops.non_max_suppression(preds, self.args.conf, self.args.iou, labels=self.lb, multi_label=True,
+                                       agnostic=self.args.single_cls, max_det=self.args.max_det)
+
+
+class WeightedV10DetectLoss:
+    """v10DetectLoss with adjustable branch weights (1, 1 = the original dual-assignment loss)."""
+
+    def __init__(self, model, w_o2m=1.0, w_o2o=1.0):
+        self.one2many = v8DetectionLoss(model, tal_topk=10)
+        self.one2one = v8DetectionLoss(model, tal_topk=1)
+        self.w_o2m, self.w_o2o = w_o2m, w_o2o
+
+    def __call__(self, preds, batch):
+        loss_o2m = self.one2many(preds["one2many"], batch)
+        loss_o2o = self.one2one(preds["one2one"], batch)
+        return self.w_o2m * loss_o2m[0] + self.w_o2o * loss_o2o[0], torch.cat((loss_o2m[1], loss_o2o[1]))
+
+
+class AblationDetectionModel(YOLOv10DetectionModel):
+    w_o2m, w_o2o = 1.0, 1.0
+
+    def init_criterion(self):
+        return WeightedV10DetectLoss(self, self.w_o2m, self.w_o2o)
+
+
+# Trained ablation variants (paper Table 3: dual assignment; Table 10: PSA). Paths are relative to WORK.
+VARIANTS = {
+    "full":     dict(yaml="yolov10n_custom.yaml",  w_o2m=1.0, w_o2o=1.0, detach_o2o=True,  nms=False),
+    "o2o_only": dict(yaml="yolov10n_custom.yaml",  w_o2m=0.0, w_o2o=1.0, detach_o2o=False, nms=False),
+    "o2m_only": dict(yaml="yolov10n_custom.yaml",  w_o2m=1.0, w_o2o=0.0, detach_o2o=True,  nms=True),
+    "no_psa":   dict(yaml="ablations/no_psa.yaml", w_o2m=1.0, w_o2o=1.0, detach_o2o=True,  nms=False),
+}
+
+
+class AblationTrainer(YOLOv10DetectionTrainer):
+    variant = VARIANTS["full"]  # set by train_v10.py --variant
+
+    def get_model(self, cfg=None, weights=None, verbose=True):
+        model = AblationDetectionModel(cfg, nc=self.data["nc"], verbose=verbose and RANK == -1)
+        model.w_o2m, model.w_o2o = self.variant["w_o2m"], self.variant["w_o2o"]
+        model.model[-1].detach_o2o = self.variant["detach_o2o"]
+        if weights:
+            model.load(weights)
+        return model
+
+    def get_validator(self):
+        validator = super().get_validator()  # also sets the 6 loss names
+        if self.variant["nms"]:
+            validator = O2MNMSValidator(self.test_loader, save_dir=self.save_dir, args=copy.copy(self.args),
+                                        _callbacks=self.callbacks)
+        return validator
+
+
+def use_v8_cls_head(model):
+    """Replace the lightweight classification branch of v10Detect with the YOLOv8 one (efficiency ablation)."""
+    head = model.model[-1]
+    ch = [seq[0].conv.in_channels for seq in head.cv2]
+    c3 = max(ch[0], min(head.nc, 100))
+    head.cv3 = nn.ModuleList(nn.Sequential(Conv(x, c3, 3), Conv(c3, c3, 3), nn.Conv2d(c3, head.nc, 1)) for x in ch)
+    head.one2one_cv3 = copy.deepcopy(head.cv3)
+    head.bias_init()
+    return model
