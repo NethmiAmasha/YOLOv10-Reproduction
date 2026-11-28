@@ -14,3 +14,4 @@ work_v10/*.pid
 __pycache__/
 *.pyc
 .ipynb_checkpoints/
+!results/yolov10n_5k_500ep_3090/weights/last.pt

@@ -118,11 +118,11 @@ P5); with 24× less training data this reflects less developed features, not the
 | `work_v10/yolov10n_custom.yaml` | YOLOv10-N model definition |
 | `work_v10/train_v10.py` | Training script (`--variant` for ablations, `--batch`, `--workers`, `--smoke` 1-epoch test, `--resume`) |
 | `work_v10/ablations/*.yaml`, `work_v10/run_ablations.sh` | Ablation model definitions and the sequential training queue |
-| `results/ablations/<variant>/` | Ablation runs: `results.csv`, `args.yaml`, curves, `weights/best.pt` |
+| `results/ablations/<variant>/` | Ablation runs: `results.csv`, `args.yaml`, training/PR/F1/P/R curves, confusion matrices, val predictions, `weights/best.pt` |
 | `results/ablation_accuracy.csv`, `results/ablation_efficiency.csv` | Ablation result tables |
 | `results/feature_similarity/` | Anchor-point similarity maps (`.npz`), means (`.csv`) and figures |
 | `work_v10/coco_5k.yaml`, `work_v10/train_5k.txt` | Dataset config and the 5,000 selected train2017 file names |
-| `results/yolov10n_5k_500ep_3090/` | `results.csv`, `args.yaml`, curves, confusion matrix, val predictions, `weights/best.pt`, `checks.json` |
+| `results/yolov10n_5k_500ep_3090/` | `results.csv`, `args.yaml`, curves, confusion matrix, val predictions, training-batch samples (mosaic), `weights/best.pt` (epoch 355), `weights/last.pt` (epoch 500), `checks.json` |
 | `yolov10/` | Git submodule: THU-MIG/yolov10 pinned at the commit used (`453c6e3`) |
 | `work/inspect_v10.py` | Helper that prints per-layer parameter counts of a checkpoint |
 
