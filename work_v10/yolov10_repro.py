@@ -56,9 +56,9 @@ class PSA(nn.Module):
     def __init__(self, c1, c2, e=0.5):
         super().__init__()
         assert c1 == c2
-        self.c = int(c1 * e)
-        self.cv1 = Conv(c1, 2 * self.c, 1, 1)
-        self.cv2 = Conv(2 * self.c, c1, 1)
+        self.c = int(c1 * e) # e=0.5, halve the channels
+        self.cv1 = Conv(c1, 2 * self.c, 1, 1) # 1x1 conv
+        self.cv2 = Conv(2 * self.c, c1, 1) # final 1x1 fuse
         self.attn = Attention(self.c, attn_ratio=0.5, num_heads=self.c // 64)
         self.ffn = nn.Sequential(Conv(self.c, self.c * 2, 1), Conv(self.c * 2, self.c, 1, act=False))
 
@@ -66,7 +66,7 @@ class PSA(nn.Module):
         a, b = self.cv1(x).split((self.c, self.c), dim=1)
         b = b + self.attn(b)
         b = b + self.ffn(b)
-        return self.cv2(torch.cat((a, b), 1))
+        return self.cv2(torch.cat((a, b), 1)) # concatenate
 
 
 class v10Detect(Detect):
@@ -81,17 +81,17 @@ class v10Detect(Detect):
         # lightweight classification head (depthwise + pointwise)
         self.cv3 = nn.ModuleList(
             nn.Sequential(
-                nn.Sequential(Conv(x, x, 3, g=x), Conv(x, c3, 1)),
-                nn.Sequential(Conv(c3, c3, 3, g=c3), Conv(c3, c3, 1)),
-                nn.Conv2d(c3, self.nc, 1),
+                nn.Sequential(Conv(x, x, 3, g=x), Conv(x, c3, 1)), # depthwise 3x3 + pointwise 1x1
+                nn.Sequential(Conv(c3, c3, 3, g=c3), Conv(c3, c3, 1)), # depthwise 3x3 + pointwise 1x1
+                nn.Conv2d(c3, self.nc, 1), # final 1x1
             )
             for x in ch
         )
-        self.one2one_cv2 = copy.deepcopy(self.cv2)
-        self.one2one_cv3 = copy.deepcopy(self.cv3)
+        self.one2one_cv2 = copy.deepcopy(self.cv2) # regression
+        self.one2one_cv3 = copy.deepcopy(self.cv3) # classification
 
     def forward(self, x):
-        feats = [xi.detach() for xi in x] if self.detach_o2o else x  # o2o branch normally does not train the backbone
+        feats = [xi.detach() for xi in x] if self.detach_o2o else x
         one2one = self.forward_feat(feats, self.one2one_cv2, self.one2one_cv3)
         if not self.export:
             one2many = super().forward(x)
@@ -122,9 +122,7 @@ def register():
     exporter.v10Detect = v10Detect
 
 
-# ----------------------------------------------------------------------------------------------------------------------
-# Ablation support (notebook section 12). Defaults above are unchanged, so the full model behaves exactly as before.
-# ----------------------------------------------------------------------------------------------------------------------
+# Ablation 
 from ultralytics.models.yolov10.train import YOLOv10DetectionTrainer
 from ultralytics.models.yolov10.val import YOLOv10DetectionValidator
 from ultralytics.nn.tasks import YOLOv10DetectionModel
@@ -172,7 +170,7 @@ class AblationDetectionModel(YOLOv10DetectionModel):
         return WeightedV10DetectLoss(self, self.w_o2m, self.w_o2o)
 
 
-# Trained ablation variants (paper Table 3: dual assignment; Table 10: PSA). Paths are relative to WORK.
+# Ablation variants
 VARIANTS = {
     "full":     dict(yaml="yolov10n_custom.yaml",  w_o2m=1.0, w_o2o=1.0, detach_o2o=True,  nms=False),
     "o2o_only": dict(yaml="yolov10n_custom.yaml",  w_o2m=0.0, w_o2o=1.0, detach_o2o=False, nms=False),
@@ -182,7 +180,7 @@ VARIANTS = {
 
 
 class AblationTrainer(YOLOv10DetectionTrainer):
-    variant = VARIANTS["full"]  # set by train_v10.py --variant
+    variant = VARIANTS["full"]
 
     def get_model(self, cfg=None, weights=None, verbose=True):
         model = AblationDetectionModel(cfg, nc=self.data["nc"], verbose=verbose and RANK == -1)
